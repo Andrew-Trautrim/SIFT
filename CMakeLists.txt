@@ -10,9 +10,9 @@ find_package(OpenCV REQUIRED)
 
 add_executable(Sift
     Main.cu
+    Image.cu
     Kernels.cu
     Sift.cu
-    Image.cpp
 )
 
 target_include_directories(Sift PRIVATE

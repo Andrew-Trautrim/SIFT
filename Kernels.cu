@@ -57,7 +57,7 @@ namespace Kernels
     {
         // Set kernel parameters
         int blocks_y = ((height / 2) + THREADS_PER_DIM - 1) / THREADS_PER_DIM;
-        int blocks_x = ((height / 2) + THREADS_PER_DIM - 1) / THREADS_PER_DIM;
+        int blocks_x = ((width / 2) + THREADS_PER_DIM - 1) / THREADS_PER_DIM;
 
         dim3 BLOCKS(blocks_x, blocks_y);
         dim3 THREADS(THREADS_PER_DIM, THREADS_PER_DIM);

@@ -1,8 +1,7 @@
 #include <map>
 #include <string>
 
-#include "Image.cpp"
-
+#include "Image.cuh"
 #include "Kernels.cuh"
 #include "Sift.cuh"
 
@@ -19,24 +18,20 @@ struct kernel
 std::map<float, kernel> gaussians;
 
 kernel gaussian(float sigma);
-
 float *copyCPUToGPU(float *input, int size);
-float *copyGPUToCPU(float *input, int size);
-
-std::vector<std::vector<Image>> construct_gaussian_pyramid(Image image, int octaves);
-std::vector<Image> construct_blur_sequence(Image base);
+std::vector<std::vector<Image>> construct_gaussian_pyramid(const Image image, int octaves);
+std::vector<Image> construct_blur_sequence(const Image base);
+void clearGaussianCache();
 
 void sift(cv::Mat image)
 {
     cv::Mat imagef;
     image.convertTo(imagef, CV_32F);
 
-    // Load image onto GPU
-    float *g_image_data = copyCPUToGPU(reinterpret_cast<float *>(imagef.data), imagef.cols * imagef.rows);
     Image g_image = Image(
         image.cols,
         image.rows,
-        g_image_data);
+        reinterpret_cast<float *>(imagef.data));
 
     std::vector<std::vector<Image>> pyramid = construct_gaussian_pyramid(g_image, 4);
 
@@ -49,7 +44,7 @@ void sift(cv::Mat image)
             cv::Mat tempf(img.height, img.width, CV_32F);
             cudaMemcpy(
                 reinterpret_cast<float *>(tempf.data),
-                img.data,
+                img.data.get(),
                 img.width * img.height * sizeof(float),
                 cudaMemcpyDeviceToHost);
 
@@ -57,26 +52,24 @@ void sift(cv::Mat image)
             tempf.convertTo(temp, image.type());
 
             cv::imwrite("../Output/" + std::to_string(i) + "-" + std::to_string(j) + ".png", temp);
-
-            cudaFree(img.data);
             j++;
         }
         j = 0;
         i++;
     }
 
-    freeGaussians();
+    clearGaussianCache();
 }
 
-std::vector<std::vector<Image>> construct_gaussian_pyramid(Image image, int octaves)
+std::vector<std::vector<Image>> construct_gaussian_pyramid(const Image image, int octaves)
 {
     std::vector<std::vector<Image>> pyramid;
 
-    Image curr_base = image;
+    Image curr = image;
     for (int octave = 0; octave < octaves; ++octave)
     {
         // Construct series of Gaussian blurs
-        std::vector<Image> blurred = construct_blur_sequence(curr_base);
+        std::vector<Image> blurred = construct_blur_sequence(curr);
         pyramid.push_back(blurred);
 
         if (octave == octaves - 1)
@@ -85,22 +78,20 @@ std::vector<std::vector<Image>> construct_gaussian_pyramid(Image image, int octa
         }
 
         // Down sample to the next octave
-        int next_width = curr_base.width / 2;
-        int next_height = curr_base.height / 2;
+        int next_width = curr.width / 2;
+        int next_height = curr.height / 2;
 
-        float *next_data;
-        cudaMalloc(&next_data, next_width * next_height * sizeof(float));
-        Image next_base(next_width, next_height, next_data);
+        Image next(next_width, next_height);
 
-        Kernels::down_sample(curr_base.data, curr_base.width, curr_base.height, next_base.data);
+        Kernels::down_sample(curr.data.get(), curr.width, curr.height, next.data.get());
 
-        curr_base = next_base;
+        curr = next;
     }
 
     return pyramid;
 }
 
-std::vector<Image> construct_blur_sequence(Image base)
+std::vector<Image> construct_blur_sequence(const Image base)
 {
     std::vector<Image> blurred;
     blurred.push_back(base);
@@ -108,9 +99,7 @@ std::vector<Image> construct_blur_sequence(Image base)
     Image curr = base;
     for (int i = 0; i < BLUR_LEVELS + 3; ++i)
     {
-        float *next_data;
-        cudaMalloc(&next_data, curr.width * curr.height * sizeof(float));
-        Image next(curr.width, curr.height, next_data);
+        Image next(curr.width, curr.height);
 
         // Apply incremental blur
         float sigma = BASE_SIGMA;
@@ -124,7 +113,7 @@ std::vector<Image> construct_blur_sequence(Image base)
 
         kernel host_g = gaussian(sigma);
         float *g_data = copyCPUToGPU(host_g.data, host_g.size * host_g.size);
-        Kernels::convolve(g_data, host_g.size, host_g.size, curr.data, curr.width, curr.height, next.data);
+        Kernels::convolve(g_data, host_g.size, host_g.size, curr.data.get(), curr.width, curr.height, next.data.get());
         cudaFree(g_data);
 
         blurred.push_back(next);
@@ -189,21 +178,12 @@ float *copyCPUToGPU(float *input, int size)
     return result;
 }
 
-float *copyGPUToCPU(float *input, int size)
-{
-    // Allocate space on GPU
-    float *result = (float *)std::malloc(size * sizeof(float));
-
-    // Copy input to GPU
-    cudaMemcpy(result, input, size * sizeof(float), cudaMemcpyDeviceToHost);
-
-    return result;
-}
-
-void freeGaussians()
+void clearGaussianCache()
 {
     for (const auto &[key, value] : gaussians)
     {
-        free(value);
+        free(value.data);
     }
+
+    gaussians.clear();
 }
