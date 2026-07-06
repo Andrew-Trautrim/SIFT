@@ -19,6 +19,21 @@ namespace Kernels
         int height,
         float *result);
 
+    __global__ void difference_kernel(
+        float *image_1,
+        float *image_2,
+        int width,
+        int height,
+        float *result);
+
+    __global__ void detect_extrema_kernel(
+        float *image_1,
+        float *image_2,
+        float *image_3,
+        int width,
+        int height,
+        float *result);
+
     __host__ void convolve(
         float *kernel,
         int kernel_width,
@@ -65,6 +80,60 @@ namespace Kernels
         // Launch kernel
         down_sample_kernel<<<BLOCKS, THREADS>>>(
             image,
+            width,
+            height,
+            result);
+
+        // Synchronize
+        cudaDeviceSynchronize();
+    }
+
+    __host__ void difference(
+        float *image_1,
+        float *image_2,
+        int width,
+        int height,
+        float *result)
+    {
+        // Set kernel parameters
+        int blocks_y = (height + THREADS_PER_DIM - 1) / THREADS_PER_DIM;
+        int blocks_x = (width + THREADS_PER_DIM - 1) / THREADS_PER_DIM;
+
+        dim3 BLOCKS(blocks_x, blocks_y);
+        dim3 THREADS(THREADS_PER_DIM, THREADS_PER_DIM);
+
+        // Launch kernel
+        difference_kernel<<<BLOCKS, THREADS>>>(
+            image_1,
+            image_2,
+            width,
+            height,
+            result);
+
+        // Synchronize
+        cudaDeviceSynchronize();
+    }
+
+    __host__ void detect_extrema(
+        float *image_1,
+        float *image_2,
+        float *image_3,
+        int width,
+        int height,
+        float *result)
+    {
+        // Set kernel parameters
+        int blocks_y = (height + THREADS_PER_DIM - 1) / THREADS_PER_DIM;
+        int blocks_x = (width + THREADS_PER_DIM - 1) / THREADS_PER_DIM;
+
+        dim3 BLOCKS(blocks_x, blocks_y);
+        dim3 THREADS(THREADS_PER_DIM, THREADS_PER_DIM);
+
+        // Launch kernel
+        detect_extrema_kernel<<<BLOCKS, THREADS>>>(
+            image_1,
+            image_2,
+            image_3,
             width,
             height,
             result);
@@ -136,5 +205,80 @@ namespace Kernels
         }
 
         result[y * new_width + x] = image[(2 * y) * width + (2 * x)];
+    }
+
+    __global__ void difference_kernel(
+        float *image_1,
+        float *image_2,
+        int width,
+        int height,
+        float *result)
+    {
+        // Calculate row + col for each thread
+        int y = blockIdx.y * blockDim.y + threadIdx.y;
+        int x = blockIdx.x * blockDim.x + threadIdx.x;
+
+        if (x >= width || y >= height)
+        {
+            return;
+        }
+
+        int idx = y * width + x;
+        result[idx] = image_1[idx] - image_2[idx];
+    }
+
+    __global__ void detect_extrema_kernel(
+        float *image_1,
+        float *image_2,
+        float *image_3,
+        int width,
+        int height,
+        float *result)
+    {
+        // Calculate row + col for each thread
+        int y = blockIdx.y * blockDim.y + threadIdx.y;
+        int x = blockIdx.x * blockDim.x + threadIdx.x;
+
+        // Ignore borders
+        if (x == 0 || x >= width - 1 || y == 0 || y >= height - 1)
+        {
+            return;
+        }
+
+        int idx = y * width + x;
+
+        for (int i = -1; i <= 1; ++i)
+        {
+            for (int j = -1; j <= 1; ++j)
+            {
+                int c_idk = (y + i) * width + (x + j);
+
+                // check above image
+                if (image_1[c_idk] >= image_2[idx])
+                {
+                    return;
+                }
+
+                // check below image
+                if (image_3[c_idk] >= image_2[idx])
+                {
+                    return;
+                }
+
+                // dont compare pixel to itself
+                if (i == 0 && j == 0)
+                {
+                    continue;
+                }
+
+                // check current image
+                if (image_2[c_idk] >= image_2[idx])
+                {
+                    return;
+                }
+            }
+        }
+
+        result[idx] = 255.0f;
     }
 }

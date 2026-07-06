@@ -19,8 +19,10 @@ std::map<float, kernel> gaussians;
 
 kernel gaussian(float sigma);
 float *copyCPUToGPU(float *input, int size);
-std::vector<std::vector<Image>> construct_gaussian_pyramid(const Image image, int octaves);
-std::vector<Image> construct_blur_sequence(const Image base);
+std::vector<std::vector<Image>> gaussian_pyramid(const Image image, int octaves);
+std::vector<Image> blur_sequence(const Image base);
+std::vector<std::vector<Image>> difference_of_gaussians(std::vector<std::vector<Image>> pyramid);
+std::vector<Image> find_keypoints(std::vector<std::vector<Image>> dogs);
 void clearGaussianCache();
 
 void sift(cv::Mat image)
@@ -33,35 +35,38 @@ void sift(cv::Mat image)
         image.rows,
         reinterpret_cast<float *>(imagef.data));
 
-    std::vector<std::vector<Image>> pyramid = construct_gaussian_pyramid(g_image, 4);
+    // 1. Construct Gaussian pyramid
+    std::vector<std::vector<Image>> pyramid = gaussian_pyramid(g_image, 4);
+
+    // 2. Approximate Laplacian with difference of Gaussians
+    std::vector<std::vector<Image>> dog = difference_of_gaussians(pyramid);
+
+    // 3. Keypoint identification
+    std::vector<Image> keypoints = find_keypoints(dog);
+
+    // 4.
 
     int i = 0;
-    int j = 0;
-    for (const auto &blurred : pyramid)
+    for (const auto &img : keypoints)
     {
-        for (const auto &img : blurred)
-        {
-            cv::Mat tempf(img.height, img.width, CV_32F);
-            cudaMemcpy(
-                reinterpret_cast<float *>(tempf.data),
-                img.data.get(),
-                img.width * img.height * sizeof(float),
-                cudaMemcpyDeviceToHost);
+        cv::Mat tempf(img.height, img.width, CV_32F);
+        cudaMemcpy(
+            reinterpret_cast<float *>(tempf.data),
+            img.data.get(),
+            img.width * img.height * sizeof(float),
+            cudaMemcpyDeviceToHost);
 
-            cv::Mat temp;
-            tempf.convertTo(temp, image.type());
+        cv::Mat temp;
+        tempf.convertTo(temp, image.type());
 
-            cv::imwrite("../Output/" + std::to_string(i) + "-" + std::to_string(j) + ".png", temp);
-            j++;
-        }
-        j = 0;
+        cv::imwrite("../Output/" + std::to_string(i) + ".png", temp);
         i++;
     }
 
     clearGaussianCache();
 }
 
-std::vector<std::vector<Image>> construct_gaussian_pyramid(const Image image, int octaves)
+std::vector<std::vector<Image>> gaussian_pyramid(const Image image, int octaves)
 {
     std::vector<std::vector<Image>> pyramid;
 
@@ -69,7 +74,7 @@ std::vector<std::vector<Image>> construct_gaussian_pyramid(const Image image, in
     for (int octave = 0; octave < octaves; ++octave)
     {
         // Construct series of Gaussian blurs
-        std::vector<Image> blurred = construct_blur_sequence(curr);
+        std::vector<Image> blurred = blur_sequence(curr);
         pyramid.push_back(blurred);
 
         if (octave == octaves - 1)
@@ -91,7 +96,7 @@ std::vector<std::vector<Image>> construct_gaussian_pyramid(const Image image, in
     return pyramid;
 }
 
-std::vector<Image> construct_blur_sequence(const Image base)
+std::vector<Image> blur_sequence(const Image base)
 {
     std::vector<Image> blurred;
     blurred.push_back(base);
@@ -121,6 +126,56 @@ std::vector<Image> construct_blur_sequence(const Image base)
     }
 
     return blurred;
+}
+
+std::vector<std::vector<Image>> difference_of_gaussians(std::vector<std::vector<Image>> pyramid)
+{
+    std::vector<std::vector<Image>> result;
+    for (const auto &octave : pyramid)
+    {
+        std::vector<Image> dogs;
+        for (int i = 1; i < octave.size(); ++i)
+        {
+            Image dog(octave[i].width, octave[i].height);
+            Kernels::difference(
+                octave[i].data.get(),
+                octave[i - 1].data.get(),
+                dog.width,
+                dog.height,
+                dog.data.get());
+
+            dogs.push_back(dog);
+        }
+
+        result.push_back(dogs);
+    }
+
+    return result;
+}
+
+std::vector<Image> find_keypoints(std::vector<std::vector<Image>> dogs)
+{
+    std::vector<Image> result;
+    for (const auto &octave : dogs)
+    {
+        Image keypoints(octave[0].width, octave[0].height);
+        cudaMemset(keypoints.data.get(), 0.0f, keypoints.width * keypoints.height * sizeof(int));
+
+        for (int i = 1; i < octave.size() - 1; ++i)
+        {
+            Kernels::detect_extrema(
+                octave[i + 1].data.get(),
+                octave[i].data.get(),
+                octave[i - 1].data.get(),
+                octave[i].width,
+                octave[i].height,
+                keypoints.data.get());
+        }
+
+        result.push_back(keypoints);
+    }
+
+    return result;
 }
 
 kernel gaussian(float sigma)

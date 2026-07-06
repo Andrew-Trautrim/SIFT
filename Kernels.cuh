@@ -16,4 +16,19 @@ namespace Kernels
         int width,
         int height,
         float *result);
+
+    __host__ void difference(
+        float *image_1,
+        float *image_2,
+        int width,
+        int height,
+        float *result);
+
+    __host__ void detect_extrema(
+        float *image_1,
+        float *image_2,
+        float *image_3,
+        int width,
+        int height,
+        float *result);
 }
